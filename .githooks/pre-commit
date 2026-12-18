@@ -92,7 +92,22 @@ while IFS= read -r f; do
     NEW_SQL=$(git diff --cached -U0 -- "$f" \
         | grep -E '^\+[^+]*(\.Query(Async)?(<[^>]+>)?\s*\(\s*[$@]?"|\.Execute(Async)?\s*\(\s*[$@]?"|"[^"]*\bSELECT\b[^"]*\bFROM\b)' || true)
     if [ -n "$NEW_SQL" ]; then
-        if ! grep -E 'WhereBuilderSqlite|WhereBuilderPostgres|SqlBuilder|IDatabase|BasicRepository' "$f" >/dev/null 2>&1; then
+        # NEW_SQL comes from the INDEX (`git diff --cached`) but this grep reads the
+        # WORKING TREE, so the two can disagree -- and `if !` then turns every
+        # non-zero grep exit into the same accusation. An unreadable or deleted
+        # worktree copy therefore got reported as the author's SQL being wrong.
+        #
+        # This REFUSES where the hook's five other environment faults (dotnet,
+        # eslint, stylelint, python3) skip, and the reason is measured rather than
+        # stylistic: those five defer to a check that still runs in CI -- two of them
+        # say "CI still enforces it" in so many words -- while NO workflow enforces
+        # this rule at all, so a skip here would leave it unenforced, not deferred.
+        # Measured on a genuine violation whose worktree copy was unreadable: a skip
+        # exits 0 and the violation lands; this refusal exits 1. Card HOOKEXIT-1 (b),
+        # friction #109.
+        if [ ! -r "$f" ]; then
+            err "cannot read the worktree copy of $f; restore it or unstage it (its WhereBuilder context could NOT be checked)"
+        elif ! grep -E 'WhereBuilderSqlite|WhereBuilderPostgres|SqlBuilder|IDatabase|BasicRepository' "$f" >/dev/null 2>&1; then
             err "Raw SQL in $f without WhereBuilder/SqlBuilder context — will break on Postgres."
         fi
     fi
