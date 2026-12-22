@@ -187,9 +187,23 @@ if [ "${SKIP_FORMAT_CHECK:-0}" != "1" ] && [ -n "$CS_FILES" ]; then
 
     if [ -z "$DOTNET" ]; then
         skip "no dotnet on PATH or in ~/.dotnet — C# formatting was NOT checked. CI still enforces it."
-    elif ! "$DOTNET" --version >/dev/null 2>&1; then
-        skip "$DOTNET cannot run an SDK for this repo — none installed, or none satisfying global.json. C# formatting was NOT checked. CI still enforces it."
-        DOTNET=""
+    else
+        # friction #622: `--version`'s rc ALONE does not distinguish "no SDK installed"
+        # from "an SDK is installed but none satisfies global.json" -- rc 145 is a
+        # .NET-host status other failures share too, so it takes BOTH rc 145 AND the
+        # host's own "Requested SDK version:" line to name the pin with confidence.
+        # Capture unpiped: a piped read reports the pipeline's own status, not dotnet's.
+        DOTNET_PROBE_OUT="$("$DOTNET" --version 2>&1)"
+        DOTNET_PROBE_RC=$?
+        if [ "$DOTNET_PROBE_RC" -ne 0 ]; then
+            PINNED_SDK="$(printf '%s\n' "$DOTNET_PROBE_OUT" | grep '^Requested SDK version:' | sed 's/^Requested SDK version: *//')"
+            if [ "$DOTNET_PROBE_RC" -eq 145 ] && [ -n "$PINNED_SDK" ]; then
+                skip "$DOTNET cannot run the SDK global.json pins ($PINNED_SDK) — install that SDK or change the pin. C# formatting was NOT checked. CI still enforces it."
+            else
+                skip "$DOTNET cannot run an SDK for this repo — none installed, or none satisfying global.json. C# formatting was NOT checked. CI still enforces it."
+            fi
+            DOTNET=""
+        fi
     fi
 fi
 
