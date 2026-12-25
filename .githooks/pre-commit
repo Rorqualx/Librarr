@@ -247,7 +247,13 @@ fi
 
 # --- 8. Frontend lint -----------------------------------------------------
 if [ "${SKIP_LINT:-0}" != "1" ] && [ -n "$FRONTEND_FILES" ]; then
-    ESLINT="frontend/node_modules/.bin/eslint"
+    # friction #109: the binaries live in the ROOT node_modules. There is no
+    # frontend/package.json and never was (the only package.json and yarn.lock
+    # are at the root), so `yarn install` puts them at node_modules/.bin; the
+    # frontend/node_modules/.bin path this hook first used could never exist,
+    # and the lint skipped on every checkout. A worktree has no node_modules of
+    # its own and gets the skip below until `yarn install` is run in it.
+    ESLINT="node_modules/.bin/eslint"
     if [ -x "$ESLINT" ]; then
         FILES_ARG=""
         while IFS= read -r f; do
@@ -260,8 +266,9 @@ if [ "${SKIP_LINT:-0}" != "1" ] && [ -n "$FRONTEND_FILES" ]; then
         # parser crash); 126/127 mean the binary itself could not be run. Only 1
         # is a verdict on the staged files. Any other non-zero is the tool
         # breaking, which skips like the hook's other environment faults: the
-        # lint-frontend job in build.yml runs `yarn lint` on every push, so CI
-        # still enforces it. Capture rc unpiped.
+        # lint-frontend job in build.yml runs `yarn lint` on pushes to develop,
+        # main and librarr/** and on pull requests to develop and main, so
+        # everything that reaches main is still linted in CI. Capture rc unpiped.
         "$ESLINT" \
             --config frontend/.eslintrc.js \
             --ignore-path frontend/.eslintignore \
@@ -278,7 +285,7 @@ if [ "${SKIP_LINT:-0}" != "1" ] && [ -n "$FRONTEND_FILES" ]; then
     fi
 fi
 if [ "${SKIP_LINT:-0}" != "1" ] && [ -n "$CSS_FILES" ]; then
-    STYLELINT="frontend/node_modules/.bin/stylelint"
+    STYLELINT="node_modules/.bin/stylelint"
     if [ -x "$STYLELINT" ]; then
         FILES_ARG=""
         while IFS= read -r f; do
