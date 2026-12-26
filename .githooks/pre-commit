@@ -187,9 +187,23 @@ if [ "${SKIP_FORMAT_CHECK:-0}" != "1" ] && [ -n "$CS_FILES" ]; then
 
     if [ -z "$DOTNET" ]; then
         skip "no dotnet on PATH or in ~/.dotnet — C# formatting was NOT checked. CI still enforces it."
-    elif ! "$DOTNET" --version >/dev/null 2>&1; then
-        skip "$DOTNET cannot run an SDK for this repo — none installed, or none satisfying global.json. C# formatting was NOT checked. CI still enforces it."
-        DOTNET=""
+    else
+        # friction #622: `--version`'s rc ALONE does not distinguish "no SDK installed"
+        # from "an SDK is installed but none satisfies global.json" -- rc 145 is a
+        # .NET-host status other failures share too, so it takes BOTH rc 145 AND the
+        # host's own "Requested SDK version:" line to name the pin with confidence.
+        # Capture unpiped: a piped read reports the pipeline's own status, not dotnet's.
+        DOTNET_PROBE_OUT="$("$DOTNET" --version 2>&1)"
+        DOTNET_PROBE_RC=$?
+        if [ "$DOTNET_PROBE_RC" -ne 0 ]; then
+            PINNED_SDK="$(printf '%s\n' "$DOTNET_PROBE_OUT" | grep '^Requested SDK version:' | sed 's/^Requested SDK version: *//')"
+            if [ "$DOTNET_PROBE_RC" -eq 145 ] && [ -n "$PINNED_SDK" ]; then
+                skip "$DOTNET cannot run the SDK global.json pins ($PINNED_SDK) — install that SDK or change the pin. C# formatting was NOT checked. CI still enforces it."
+            else
+                skip "$DOTNET cannot run an SDK for this repo — none installed, or none satisfying global.json. C# formatting was NOT checked. CI still enforces it."
+            fi
+            DOTNET=""
+        fi
     fi
 fi
 
@@ -233,36 +247,68 @@ fi
 
 # --- 8. Frontend lint -----------------------------------------------------
 if [ "${SKIP_LINT:-0}" != "1" ] && [ -n "$FRONTEND_FILES" ]; then
-    ESLINT="frontend/node_modules/.bin/eslint"
+    # friction #109: the binaries live in the ROOT node_modules. There is no
+    # frontend/package.json and never was (the only package.json and yarn.lock
+    # are at the root), so `yarn install` puts them at node_modules/.bin; the
+    # frontend/node_modules/.bin path this hook first used could never exist,
+    # and the lint skipped on every checkout. A worktree has no node_modules of
+    # its own and gets the skip below until `yarn install` is run in it.
+    ESLINT="node_modules/.bin/eslint"
     if [ -x "$ESLINT" ]; then
         FILES_ARG=""
         while IFS= read -r f; do
             [ -z "$f" ] && continue
             FILES_ARG="$FILES_ARG $f"
         done <<< "$(iter "$FRONTEND_FILES")"
-        if ! "$ESLINT" \
+        # friction #109: `if !` read EVERY non-zero exit as "your code has lint
+        # errors", so ESLint crashing or rejecting its config accused correct code.
+        # ESLint 8 exits 1 for lint errors and 2 for a fatal error (bad config,
+        # parser crash); 126/127 mean the binary itself could not be run. Only 1
+        # is a verdict on the staged files. Any other non-zero is the tool
+        # breaking, which skips like the hook's other environment faults: the
+        # lint-frontend job in build.yml runs `yarn lint` on pushes to develop,
+        # main and librarr/** and on pull requests to develop and main, so
+        # everything that reaches main is still linted in CI. Capture rc unpiped.
+        "$ESLINT" \
             --config frontend/.eslintrc.js \
             --ignore-path frontend/.eslintignore \
             --no-error-on-unmatched-pattern \
-            $FILES_ARG >&2; then
+            $FILES_ARG >&2
+        ESLINT_RC=$?
+        if [ "$ESLINT_RC" -eq 1 ]; then
             err "ESLint failed on staged frontend files. Run 'yarn lint-fix' and re-stage."
+        elif [ "$ESLINT_RC" -ne 0 ]; then
+            skip "eslint itself failed (exit $ESLINT_RC: a crash or bad config, not a lint verdict) — staged frontend files were NOT linted. CI still enforces it."
         fi
     else
         skip "eslint missing — staged frontend files were NOT linted. Run 'yarn install' from the repo root."
     fi
 fi
 if [ "${SKIP_LINT:-0}" != "1" ] && [ -n "$CSS_FILES" ]; then
-    STYLELINT="frontend/node_modules/.bin/stylelint"
+    STYLELINT="node_modules/.bin/stylelint"
     if [ -x "$STYLELINT" ]; then
         FILES_ARG=""
         while IFS= read -r f; do
             [ -z "$f" ] && continue
             FILES_ARG="$FILES_ARG $f"
         done <<< "$(iter "$CSS_FILES")"
-        if ! "$STYLELINT" \
+        # friction #109, as for ESLint above, but Stylelint's numbers are NOT
+        # ESLint's: Stylelint 15 exits 2 for lint problems (EXIT_CODE_ERROR in
+        # its lib/constants.js) and 1, or the error's own code (78 for some
+        # config errors, 64 for bad usage), when it breaks. Measured with the
+        # real 15.10.3: a rule problem exits 2, a config that does not parse or
+        # does not exist exits 1. So here 2 is the verdict and 1 is the tool
+        # breaking. (2 is also its exit for an unknown CLI flag; the
+        # flags above are fixed, so a 2 from this call is the files.) CI's
+        # `yarn stylelint-linux` step still enforces it.
+        "$STYLELINT" \
             --config frontend/.stylelintrc \
-            $FILES_ARG >&2; then
+            $FILES_ARG >&2
+        STYLELINT_RC=$?
+        if [ "$STYLELINT_RC" -eq 2 ]; then
             err "Stylelint failed on staged CSS files."
+        elif [ "$STYLELINT_RC" -ne 0 ]; then
+            skip "stylelint itself failed (exit $STYLELINT_RC: a crash or bad config, not a lint verdict) — staged CSS was NOT linted. CI still enforces it."
         fi
     else
         skip "stylelint missing — staged CSS was NOT linted. Run 'yarn install' from the repo root."
